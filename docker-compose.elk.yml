@@ -1,0 +1,127 @@
+# Override que añade el stack ELK al demo y reemplaza el Collector vanilla
+# del Post 1 por el EDOT Collector (Elastic Distribution of OpenTelemetry).
+#
+# Uso:
+#   docker compose -f docker-compose.yml -f docker-compose.elk.yml up --build
+#
+# Con esto pasas de "el Collector imprime por consola" (Post 1) a "el Collector
+# manda todo a Elasticsearch y lo ves en Kibana, incluida la UI de APM" (Post 2).
+#
+# Nada del código de las apps cambia: solo cambia la pieza intermedia.
+
+services:
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION:-9.3.4}
+    container_name: elasticsearch
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-changeme-elastic}
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - ./elk/elasticsearch/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
+      - es-data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >
+          curl -sf -u "elastic:${ELASTIC_PASSWORD:-changeme-elastic}"
+          http://localhost:9200/_cluster/health?wait_for_status=yellow
+          || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+  # Servicio "one-shot" que crea el usuario admin del demo.
+  # Se ejecuta después de que Elasticsearch esté healthy y termina.
+  es-setup:
+    image: curlimages/curl:8.10.1
+    container_name: es-setup
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      ES_URL: http://elasticsearch:9200
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-changeme-elastic}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-password}
+    volumes:
+      - ./elk/elasticsearch/setup-security.sh:/setup-security.sh:ro
+    entrypoint: ["/bin/sh", "/setup-security.sh"]
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${STACK_VERSION:-9.3.4}
+    container_name: kibana
+    depends_on:
+      es-setup:
+        condition: service_completed_successfully
+    environment:
+      # Kibana usa el built-in `kibana_system` para hablar con ES; le hemos
+      # sincronizado la contraseña con ADMIN_PASSWORD en setup-security.sh.
+      KIBANA_SYSTEM_PASSWORD: ${ADMIN_PASSWORD:-password}
+    volumes:
+      - ./elk/kibana/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+    ports:
+      - "5601:5601"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5601/api/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  # Servicio one-shot que crea las data views en Kibana.
+  kibana-setup:
+    image: curlimages/curl:8.10.1
+    container_name: kibana-setup
+    depends_on:
+      kibana:
+        condition: service_healthy
+    environment:
+      KIBANA_URL: http://kibana:5601
+      # Las data views se crean autenticándose como admin (superuser).
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-password}
+    volumes:
+      - ./elk/kibana/setup.sh:/setup.sh:ro
+    entrypoint: ["/bin/sh", "/setup.sh"]
+
+  # Sustituye al Collector vanilla del Post 1 por el EDOT Collector,
+  # distribución de Elastic basada en OpenTelemetry Collector que añade
+  # el processor `elasticapm`, el connector `elasticapm` y el exporter
+  # `elasticsearch/otel`.
+  #
+  # Nota sobre el arranque: el contenedor `elastic-agent` puede correr en
+  # modo "agent normal" o en modo "OTel collector". La forma de cambiar
+  # entre ambos es la variable de entorno ELASTIC_AGENT_OTEL=true (no
+  # `command: ["otel", ...]`, que no funciona desde fuera del binario).
+  otel-collector:
+    image: docker.elastic.co/elastic-agent/elastic-agent:${STACK_VERSION:-9.3.4}
+    container_name: otel-collector
+    user: "0:0"
+    command: ["--config", "/etc/otel-collector-config.yaml"]
+    depends_on:
+      es-setup:
+        condition: service_completed_successfully
+    environment:
+      ELASTIC_AGENT_OTEL: "true"
+      STORAGE_DIR: /usr/share/elastic-agent
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      # El Collector escribe a ES como admin. En producción usarías un
+      # usuario dedicado con role mínimo (privilegios de escritura sobre
+      # traces-*, logs-*, metrics-*).
+      OTEL_COLLECTOR_USERNAME: admin
+      OTEL_COLLECTOR_PASSWORD: ${ADMIN_PASSWORD:-password}
+    volumes:
+      - ./elk/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+
+volumes:
+  es-data:

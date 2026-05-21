@@ -1,0 +1,17 @@
+server.name: kibana
+server.host: 0.0.0.0
+server.publicBaseUrl: "http://localhost:5601"
+
+elasticsearch.hosts: ["http://elasticsearch:9200"]
+elasticsearch.username: kibana_system
+elasticsearch.password: "${KIBANA_SYSTEM_PASSWORD}"
+
+# Clave de cifrado para los saved objects (dashboards, visualizaciones,
+# alertas, ...). En producción, una clave distinta por entorno.
+xpack.encryptedSavedObjects.encryptionKey: "min-32-byte-encryption-key-for-demo-only"
+
+# Permite que la UI de APM funcione con datos OTel directos (sin APM Server).
+xpack.apm.serviceMapEnabled: true
+
+# Telemetría a Elastic apagada (esto es un demo local).
+telemetry.enabled: false

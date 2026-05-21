@@ -1,0 +1,23 @@
+# Elasticsearch para desarrollo local. Pensado para correr en una sola
+# máquina dentro de docker-compose. NO es una configuración de producción.
+
+cluster.name: evolving-code-demo
+node.name: es01
+
+# Single-node: ni cluster discovery ni quorum.
+discovery.type: single-node
+
+# Bindea a todas las interfaces para que los otros contenedores de la red
+# Docker (kibana, es-setup, EDOT Collector) puedan llegar a ES. Sin esto
+# ES sólo escucha en localhost del contenedor y nadie más puede conectarse.
+network.host: 0.0.0.0
+
+# Seguridad básica: usuario/contraseña sí, TLS no (todo va por la red de
+# Docker). Para producción cambiarías esto a TLS entre nodos y entre
+# clientes y nodos.
+xpack.security.enabled: true
+xpack.security.http.ssl.enabled: false
+xpack.security.transport.ssl.enabled: false
+
+# Logs en JSON (más fáciles de leer si los reenvías a otra parte).
+logger.org.elasticsearch.deprecation: WARN

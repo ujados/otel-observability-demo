@@ -1,0 +1,124 @@
+# EDOT Collector configuration (Elastic Distribution of OpenTelemetry).
+#
+# Misma topología que la versión "vanilla" del Post 1, con dos diferencias clave:
+#
+#   1. El processor `elasticapm` enriquece traces y logs con los atributos
+#      que la UI de APM de Kibana espera (service maps, log-trace correlation,
+#      ...).
+#
+#   2. El connector `elasticapm` recibe traces y emite métricas pre-agregadas
+#      que rellenan la pestaña APM Metrics de Kibana de forma nativa, sin
+#      necesidad de APM Server intermedio.
+#
+# El exporter `elasticsearch/otel` envía directamente a Elasticsearch usando
+# OTel mapping mode, preservando la semántica de OpenTelemetry.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        max_recv_msg_size_mib: 16
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Agrupa señales para envío eficiente a Elasticsearch.
+  batch:
+    timeout: 2s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  # Limita memoria para evitar OOM si llega un pico de telemetría.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # Enriquece atributos de recurso comunes a todos los servicios.
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: local
+        action: upsert
+      - key: service.namespace
+        value: evolving-code-demo
+        action: insert
+
+  # Filtra logs ruidosos del propio OTel/gRPC (instrumentación interna).
+  filter/drop_noisy:
+    logs:
+      exclude:
+        match_type: regexp
+        resource_attributes:
+          - key: logger.name
+            value: "io\\.opentelemetry.*|io\\.grpc.*"
+
+  # Procesador específico de Elastic. Enriquece traces y logs para que la UI
+  # de APM en Kibana los muestre con su semántica (service maps, errores,
+  # log-trace correlation, ...).
+  elasticapm:
+
+connectors:
+  # Conector específico de Elastic. Recibe traces y emite métricas
+  # pre-agregadas (latencia, throughput, error rate por servicio) que la
+  # pestaña APM Metrics consume directamente.
+  elasticapm:
+
+exporters:
+  # Para depuración. Útil mientras montas el pipeline; en cuanto Kibana
+  # muestre los datos puedes bajarle la verbosity o quitarlo.
+  debug:
+    verbosity: basic
+    sampling_initial: 2
+    sampling_thereafter: 500
+
+  # Exporta directamente a Elasticsearch sin APM Server intermedio.
+  # OTel mapping mode = los datos se indexan respetando los atributos
+  # OpenTelemetry tal cual.
+  elasticsearch/otel:
+    endpoints: ["${env:ELASTICSEARCH_URL}"]
+    user: "${env:OTEL_COLLECTOR_USERNAME}"
+    password: "${env:OTEL_COLLECTOR_PASSWORD}"
+    mapping:
+      mode: otel
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 1000
+    retry:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+
+service:
+  telemetry:
+    logs:
+      level: info
+
+  pipelines:
+    # Traces: pasan por elasticapm (enriquecimiento) y se envían tanto al
+    # exporter de Elasticsearch (para verlos en la UI de APM) como al
+    # connector elasticapm (que las convertirá en métricas pre-agregadas).
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, elasticapm, batch]
+      exporters: [elasticapm, elasticsearch/otel]
+
+    # Logs: filtra ruido y enriquece para correlación trace ↔ log.
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, filter/drop_noisy, elasticapm, batch]
+      exporters: [elasticsearch/otel]
+
+    # Métricas crudas (las que emiten las apps directamente).
+    metrics/intake:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [elasticsearch/otel]
+
+    # Métricas pre-agregadas que el connector elasticapm genera a partir de
+    # traces. Estas son las que rellenan la pestaña APM Metrics en Kibana.
+    metrics/aggregated:
+      receivers: [elasticapm]
+      exporters: [elasticsearch/otel]

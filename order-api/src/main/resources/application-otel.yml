@@ -1,0 +1,29 @@
+# Profile "otel": activa la exportación OTLP de las tres señales.
+# Se incluye con SPRING_PROFILES_INCLUDE=otel (lo hace docker-compose.yml).
+
+management:
+  tracing:
+    enabled: true
+    sampling:
+      probability: ${OTEL_SAMPLING_PROBABILITY:1.0}
+  otlp:
+    metrics:
+      export:
+        enabled: true
+        url: ${OTEL_METRICS_ENDPOINT:http://otel-collector:4318/v1/metrics}
+  opentelemetry:
+    tracing:
+      export:
+        enabled: true
+        otlp:
+          endpoint: ${OTEL_TRACES_ENDPOINT:http://otel-collector:4318/v1/traces}
+    logging:
+      export:
+        enabled: true
+        otlp:
+          endpoint: ${OTEL_LOGS_ENDPOINT:http://otel-collector:4318/v1/logs}
+          transport: http
+
+logging:
+  level:
+    io.opentelemetry: INFO

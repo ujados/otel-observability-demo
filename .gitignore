@@ -1,0 +1,29 @@
+# Maven build artifacts
+**/target/
+**/dependency-reduced-pom.xml
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.eclipse/
+.classpath
+.project
+.settings/
+
+# Local env (use elk/.env.example as template)
+.env
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Java
+*.class
+hs_err_pid*
+
+# Docker
+docker-compose.override.yml

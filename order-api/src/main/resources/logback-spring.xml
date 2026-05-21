@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/base.xml"/>
+
+    <!--
+        OpenTelemetry Appender. Solo se activa con el profile "otel".
+
+        IMPORTANTE: NO envolver este appender en AsyncAppender de Logback.
+        Pierde el contexto de trazado (trace_id, span_id) al cambiar de hilo.
+        El SDK de OTel ya usa internamente BatchLogRecordProcessor, así que
+        la exportación ya es asíncrona.
+    -->
+    <springProfile name="otel">
+        <appender name="OTEL" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
+            <captureExperimentalAttributes>true</captureExperimentalAttributes>
+            <captureCodeAttributes>true</captureCodeAttributes>
+        </appender>
+
+        <root level="INFO">
+            <appender-ref ref="OTEL"/>
+        </root>
+    </springProfile>
+</configuration>

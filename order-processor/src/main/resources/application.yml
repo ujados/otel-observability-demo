@@ -1,0 +1,89 @@
+spring:
+  application:
+    name: order-processor
+
+  threads:
+    virtual:
+      enabled: true
+
+  # Observation en spring-kafka: el binder de Spring Cloud Stream usa
+  # KafkaTemplate por debajo. Con observation-enabled=true, los spans del
+  # producer y consumer inyectan el header W3C `traceparent` en el mensaje
+  # Kafka — y por ahí se propaga el trace_id entre order-api y order-processor.
+  # Sin esto, cada servicio inicia su propia traza.
+  kafka:
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/orders}
+    username: ${SPRING_DATASOURCE_USERNAME:orders}
+    password: ${SPRING_DATASOURCE_PASSWORD:orders}
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  cloud:
+    function:
+      definition: orderConsumer
+      # Observation a nivel de Spring Cloud Function: envuelve la invocación
+      # del Consumer y propaga el contexto de tracing extraído del header
+      # `traceparent` del mensaje entrante.
+      observation-enabled: true
+    stream:
+      kafka:
+        binder:
+          brokers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+          auto-create-topics: true
+          # Activa observation en el binder: inyecta y extrae el header W3C
+          # `traceparent` en los mensajes Kafka. Sin esto, cada servicio
+          # arranca su propia traza y se pierde la correlación distribuida.
+          enable-observation: true
+      bindings:
+        orderConsumer-in-0:
+          destination: orders.created
+          group: order-processor
+          content-type: application/json
+          consumer:
+            # Activa observation a nivel de binding consumer — extrae el
+            # contexto de tracing del header `traceparent` del mensaje entrante.
+            observation-enabled: true
+        ordersProcessed-out-0:
+          destination: orders.processed
+          content-type: application/json
+          producer:
+            observation-enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+  tracing:
+    enabled: false
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  opentelemetry:
+    tracing:
+      export:
+        enabled: false
+    logging:
+      export:
+        enabled: false
+
+logging:
+  level:
+    root: INFO
+    com.evolvingcode: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} [%X{correlationId}] - %msg%n"
