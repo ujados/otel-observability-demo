@@ -1,0 +1,65 @@
+# Tempo single-binary para el demo. Recibe trazas en OTLP nativo (puerto
+# 4317/gRPC y 4318/HTTP internamente) y emite métricas pre-agregadas de
+# service-graph y span-metrics a Prometheus — eso es lo que Grafana usa
+# para dibujar el Service Map equivalente al de Kibana APM.
+
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9095
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  trace_idle_period: 10s
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: 1h
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/blocks
+    wal:
+      path: /var/tempo/wal
+
+# Genera métricas pre-agregadas a partir de las trazas (latencia p99 por
+# endpoint, error rate por servicio, edges del grafo de servicios). Las
+# manda a Prometheus vía remote_write para que Grafana las consulte.
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+  # WAL para el metrics_generator. Tempo 2.10+ exige `traces_storage`
+  # (en lugar del antiguo `traces_wal`) cuando el processor `local-blocks`
+  # está activo — sirve para persistir spans recientes y poder ejecutar
+  # queries TraceQL metrics como rate() o avg_over_time(). Sin esto el
+  # generator falla al arrancar con "local blocks processor requires
+  # traces wal".
+  traces_storage:
+    path: /var/tempo/generator/traces
+  storage:
+    path: /var/tempo/generator/wal
+    remote_write:
+      - url: http://prometheus:9090/api/v1/write
+        send_exemplars: true
+  processor:
+    local_blocks:
+      flush_to_storage: true
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors:
+        - service-graphs
+        - span-metrics
+        - local-blocks

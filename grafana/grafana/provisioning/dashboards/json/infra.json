@@ -1,0 +1,91 @@
+{
+  "uid": "otel-demo-infra",
+  "title": "OTel Demo — Infra (Postgres + Kafka)",
+  "tags": ["otel-demo"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {"from": "now-15m", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Postgres — Active connections (backends)",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "postgresql_backends",
+        "legendFormat": "backends",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Postgres — Commits vs Rollbacks /s",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "sum(rate(postgresql_commits_total[1m]))",
+          "legendFormat": "commits/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(rate(postgresql_rollbacks_total[1m]))",
+          "legendFormat": "rollbacks/s",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Postgres — Disk blocks read /s (cache misses)",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "sum(rate(postgresql_blocks_read_total[1m]))",
+        "legendFormat": "blocks_read/s",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Postgres — DB size",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "decbytes"}},
+      "options": {"colorMode": "value", "graphMode": "area"},
+      "targets": [{
+        "expr": "max(postgresql_db_size_bytes)",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Kafka — Producer record send rate by service",
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "max by (service_name) (kafka_producer_record_send_rate)",
+        "legendFormat": "{{service_name}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Kafka — Consumer records lag (max)",
+      "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "max by (service_name) (kafka_consumer_fetch_manager_records_lag_max)",
+        "legendFormat": "{{service_name}}",
+        "refId": "A"
+      }]
+    }
+  ]
+}

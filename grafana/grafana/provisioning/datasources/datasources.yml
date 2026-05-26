@@ -1,0 +1,87 @@
+# Tres datasources OTel-native + correlación cruzada. Es lo que hace que
+# en Grafana puedas saltar de un span en Tempo a sus logs en Loki por el
+# trace_id (equivalente al "Logs tab" del trace en Kibana APM).
+
+apiVersion: 1
+
+datasources:
+  # Trazas
+  - name: Tempo
+    type: tempo
+    access: proxy
+    uid: tempo
+    url: http://tempo:3200
+    isDefault: false
+    editable: true
+    jsonData:
+      httpMethod: GET
+      serviceMap:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+      # Saltar de un span al stream de logs del mismo trace en Loki.
+      # Filtramos por trace_id + service.name para no traerse logs de
+      # otros servicios que compartan ese trace.
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: '-30s'
+        spanEndTimeShift: '30s'
+        filterByTraceID: true
+        filterBySpanID: false
+        tags:
+          - key: service.name
+            value: service_name
+      # Saltar de un span a sus métricas RED (rate-errors-duration) en
+      # Prometheus. Tempo genera `traces_spanmetrics_*` con
+      # metrics_generator, las consultamos como exemplars.
+      tracesToMetrics:
+        datasourceUid: prometheus
+        spanStartTimeShift: '-2m'
+        spanEndTimeShift: '2m'
+        tags:
+          - key: service.name
+            value: service
+
+  # Logs
+  - name: Loki
+    type: loki
+    access: proxy
+    uid: loki
+    url: http://loki:3100
+    isDefault: false
+    editable: true
+    jsonData:
+      timeout: 60
+      maxLines: 1000
+      # En cada log que contenga trace_id (lo trae el Logback appender de
+      # OTel), Grafana renderiza un botón "View trace" que abre Tempo
+      # filtrado por ese ID. Esta es la pieza que cierra el loop
+      # logs↔traces sin necesidad de UI APM monolítica.
+      derivedFields:
+        - name: TraceID
+          matcherRegex: '"trace_id"\s*:\s*"([a-f0-9]+)"'
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+        - name: TraceID
+          matcherRegex: 'traceId=([a-f0-9]+)'
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+
+  # Métricas (push vía OTLP)
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    uid: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    jsonData:
+      timeInterval: 30s
+      httpMethod: POST
+      # Cuando una métrica viene con exemplar (Tempo metrics_generator y
+      # las span-metrics lo hacen), permite saltar del punto de la
+      # gráfica al trace que generó esa muestra. Es la versión Grafana
+      # del "ver el trace que produjo este pico".
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo

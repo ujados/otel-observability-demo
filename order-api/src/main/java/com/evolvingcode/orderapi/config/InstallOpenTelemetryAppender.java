@@ -2,7 +2,6 @@ package com.evolvingcode.orderapi.config;
 
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender;
-import io.opentelemetry.instrumentation.runtimemetrics.java17.RuntimeMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -12,26 +11,22 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /**
- * Instala el appender de Logback de OpenTelemetry y las métricas runtime de la JVM
- * encima del bean {@link OpenTelemetry} auto-configurado por Spring Boot 4.
+ * Conecta el appender de Logback de OTel al bean {@link OpenTelemetry}
+ * auto-configurado por Spring Boot 4.
  *
- * <p>Usa {@link ObjectProvider} en vez de {@code @ConditionalOnBean} porque el
- * component scan se evalúa antes que la auto-configuración, así que el bean
- * {@code OpenTelemetrySdk} todavía no existe cuando Spring decide si registrar
- * los {@code @Component}.</p>
+ * <p>Las métricas runtime de la JVM (heap, GC, threads, CPU) las cubre
+ * Micrometer — que viene con {@code spring-boot-starter-actuator} y que
+ * el starter de OTel ya enchufa al SDK. Por eso ya no necesitamos la
+ * librería {@code opentelemetry-runtime-telemetry-java17}.</p>
  *
- * <p>Spring Boot 4 auto-configura el SDK de OpenTelemetry (trazas, métricas, logs)
- * a través de {@code spring-boot-starter-opentelemetry}. Solo nos quedan dos
- * cosas que hacer manualmente:</p>
- * <ul>
- *   <li>Instalar el appender de Logback para que los logs lleven trace_id y span_id.</li>
- *   <li>Registrar las métricas runtime de la JVM con convenciones semánticas de OTel
- *       (jvm.memory.limit, jvm.cpu.recent_utilization, jvm.thread.count).</li>
- * </ul>
+ * <p>Lo único que sigue requiriendo cableo manual es el appender de
+ * Logback: {@code spring-boot-starter-opentelemetry} no instala el
+ * appender automáticamente, así que hay que llamar a
+ * {@link OpenTelemetryAppender#install(OpenTelemetry)} en cuanto el
+ * SDK está disponible.</p>
  *
- * <p>Solo se activa con el profile "otel". El compose lo activa vía
- * {@code SPRING_PROFILES_INCLUDE=otel}. Sin él, la app arranca sin intentar
- * exportar nada.</p>
+ * <p>Solo se activa con el profile "otel". Sin él, la app arranca sin
+ * intentar exportar nada.</p>
  */
 @Component
 @Profile("otel")
@@ -52,10 +47,8 @@ class InstallOpenTelemetryAppender {
             log.debug("No OpenTelemetry bean found - skipping Logback appender installation");
             return;
         }
-
         OpenTelemetryAppender.install(openTelemetry);
-        RuntimeMetrics.create(openTelemetry);
-        log.info("OpenTelemetry Logback appender and JVM runtime metrics installed (SDK: {})",
+        log.info("OpenTelemetry Logback appender installed (SDK: {})",
                 openTelemetry.getClass().getSimpleName());
     }
 }

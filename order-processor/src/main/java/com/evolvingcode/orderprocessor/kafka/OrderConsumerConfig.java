@@ -2,15 +2,19 @@ package com.evolvingcode.orderprocessor.kafka;
 
 import com.evolvingcode.orderprocessor.domain.OrderEntity;
 import com.evolvingcode.orderprocessor.domain.OrderRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.TextMapGetter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.cloud.stream.function.StreamBridge;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.support.MessageBuilder;
@@ -18,45 +22,42 @@ import org.springframework.messaging.support.MessageBuilder;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
- * Consumer funcional de Spring Cloud Stream.
- *
- * Recibe el pedido del topic "orders.created", lo persiste en Postgres y
- * publica un evento de procesado al topic "orders.processed".
+ * Binding funcional de Spring Cloud Stream: recibe del topic
+ * "orders.created" y produce al topic "orders.processed" en una sola pieza.
  *
  * <h3>Propagación manual del contexto de tracing</h3>
  *
  * El producer de Spring Cloud Stream (en order-api) inyecta el header W3C
- * `traceparent` en el mensaje Kafka cuando se habilita
- * `spring.cloud.stream.kafka.binder.enable-observation`. Sin embargo, en
- * Spring Boot 4.0.6 + Spring Cloud 2025.1.1, el lado consumer NO extrae ese
- * header al contexto OTel automáticamente — pese a las flags
- * `spring.cloud.function.observation-enabled`,
- * `bindings.<x>.consumer.observation-enabled`, etc.
+ * `traceparent` cuando se habilita
+ * `spring.cloud.stream.kafka.binder.enable-observation`. El lado consumer no
+ * lo extrae automáticamente al contexto OTel (probado con todas las flags
+ * razonables en SB 4.0.6 / SC 2025.1.1). Lo hacemos a mano: extraemos del
+ * header, activamos el contexto y todos los spans hijos heredan el trace_id.
  *
- * Consecuencia: si no hacemos nada, cada mensaje arranca una traza nueva en
- * el consumer y se pierde la correlación distribuida.
+ * <h3>Inyección de errores controlados</h3>
  *
- * Solución temporal: extraer el contexto a mano del header `traceparent` y
- * activarlo con `Scope` antes de procesar. Los spans que se creen dentro de
- * ese scope (JPA, streamBridge, kafka producer del siguiente topic) heredan
- * el trace_id correcto del producer.
+ * Para poder demostrar la pestaña Errors de Kibana APM y los dashboards de
+ * excepciones, dos sentinelas en el payload disparan fallos deterministas:
  *
- * Cuando esta carencia se solucione upstream, este bloque se podrá retirar.
+ * <ul>
+ *   <li>{@code customerId == "FAIL"} → {@link BusinessProcessingException}
+ *   (lógica de negocio rechaza la orden).</li>
+ *   <li>{@code product == "DBERR"} → fuerza una constraint violation
+ *   guardando {@code customerId = null} en la BBDD.</li>
+ * </ul>
+ *
+ * Las excepciones se registran en el span actual con
+ * {@code recordException()} y {@code setStatus(ERROR)} para que el processor
+ * {@code elasticapm} del Collector las traduzca a documentos APM error.
  */
 @Configuration
 public class OrderConsumerConfig {
 
     private static final Logger log = LoggerFactory.getLogger(OrderConsumerConfig.class);
-    private static final String OUTPUT_BINDING = "ordersProcessed-out-0";
 
-    /**
-     * Adaptador que enseña al propagador OTel a leer headers de un
-     * {@link MessageHeaders} de Spring. OTel viene preparado para leer de
-     * mapas HTTP-like; aquí mapeamos a la abstracción de Spring Messaging.
-     */
     private static final TextMapGetter<MessageHeaders> HEADER_GETTER = new TextMapGetter<>() {
         @Override
         public Iterable<String> keys(MessageHeaders carrier) {
@@ -71,57 +72,87 @@ public class OrderConsumerConfig {
     };
 
     private final OrderRepository repository;
-    private final StreamBridge streamBridge;
     private final OpenTelemetry openTelemetry;
+    private final MeterRegistry meterRegistry;
 
     public OrderConsumerConfig(OrderRepository repository,
-                               StreamBridge streamBridge,
-                               OpenTelemetry openTelemetry) {
+                               OpenTelemetry openTelemetry,
+                               MeterRegistry meterRegistry) {
         this.repository = repository;
-        this.streamBridge = streamBridge;
         this.openTelemetry = openTelemetry;
+        this.meterRegistry = meterRegistry;
     }
 
     @Bean
-    public Consumer<Message<OrderMessage>> orderConsumer() {
-        return message -> {
-            // Extraemos el W3C `traceparent` del header del mensaje y lo
-            // activamos como contexto actual. Todos los spans que se creen
-            // dentro del try-with-resources lo usan como parent.
+    public Function<Message<OrderMessage>, Message<Map<String, Object>>> orderConsumer() {
+        return inputMessage -> {
             Context extracted = openTelemetry.getPropagators()
                     .getTextMapPropagator()
-                    .extract(Context.current(), message.getHeaders(), HEADER_GETTER);
+                    .extract(Context.current(), inputMessage.getHeaders(), HEADER_GETTER);
 
             try (Scope ignored = extracted.makeCurrent()) {
-                OrderMessage payload = message.getPayload();
+                OrderMessage payload = inputMessage.getPayload();
                 UUID orderId = payload.orderId();
 
                 log.info("Processing order {} for customer {}", orderId, payload.customerId());
 
-                // (Si hace falta debug del contexto activo aquí:
-                //  Span.current().getSpanContext().getTraceId() devuelve el trace_id heredado.)
+                try {
+                    if ("FAIL".equals(payload.customerId())) {
+                        throw new BusinessProcessingException(
+                                "Order " + orderId + " rejected: customer FAIL is blocked");
+                    }
 
-                OrderEntity entity = new OrderEntity(
-                        orderId,
-                        payload.customerId(),
-                        payload.product(),
-                        payload.quantity(),
-                        payload.amount(),
-                        Instant.now()
-                );
-                repository.save(entity);
+                    String customerToPersist = "DBERR".equals(payload.product())
+                            ? null   // viola la constraint NOT NULL → DataIntegrityViolationException
+                            : payload.customerId();
 
-                Message<Map<String, Object>> processedEvent = MessageBuilder
-                        .withPayload(Map.<String, Object>of(
-                                "orderId", orderId,
-                                "status", "PROCESSED",
-                                "processedAt", Instant.now().toString()))
-                        .setHeader("orderId", orderId.toString())
-                        .build();
-                streamBridge.send(OUTPUT_BINDING, processedEvent);
+                    OrderEntity entity = new OrderEntity(
+                            orderId,
+                            customerToPersist,
+                            payload.product(),
+                            payload.quantity(),
+                            payload.amount(),
+                            Instant.now()
+                    );
+                    repository.save(entity);
+                    incrementOutcome("processed");
 
-                log.info("Order {} processed", orderId);
+                    log.info("Order {} processed", orderId);
+
+                    return MessageBuilder
+                            .withPayload(Map.<String, Object>of(
+                                    "orderId", orderId,
+                                    "status", "PROCESSED",
+                                    "processedAt", Instant.now().toString()))
+                            .setHeader("orderId", orderId.toString())
+                            .build();
+                } catch (RuntimeException ex) {
+                    Span span = Span.current();
+                    span.recordException(ex);
+                    span.setStatus(StatusCode.ERROR, ex.getClass().getSimpleName());
+                    incrementOutcome(outcomeFor(ex));
+                    log.error("Failed to process order {}: {}", orderId, ex.getMessage());
+                    throw ex;
+                }
             }
         };
+    }
+
+    private void incrementOutcome(String outcome) {
+        Counter.builder("orders.processed.total")
+                .description("Total number of orders processed by the consumer")
+                .tag("outcome", outcome)
+                .register(meterRegistry)
+                .increment();
+    }
+
+    private static String outcomeFor(Throwable ex) {
+        if (ex instanceof BusinessProcessingException) {
+            return "business_rejected";
+        }
+        if (ex instanceof DataIntegrityViolationException) {
+            return "db_constraint_violation";
+        }
+        return "server_error";
     }
 }

@@ -19,6 +19,9 @@ spring:
 
   cloud:
     function:
+      # Función Supplier expuesta como binding `orders-out-0` (sufijo
+      # automático). Es el único binding del servicio.
+      definition: orders
       # Observation a nivel de Spring Cloud Function: propaga el contexto
       # de tracing en las invocaciones de Function/Consumer/Supplier.
       observation-enabled: true

@@ -1,0 +1,75 @@
+{
+  "uid": "otel-demo-errors",
+  "title": "OTel Demo — Errors & Exceptions",
+  "tags": ["otel-demo"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {"from": "now-15m", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total errors (last range)",
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": "red"}}},
+      "options": {"colorMode": "background", "graphMode": "area", "textMode": "value"},
+      "targets": [{
+        "expr": "sum(increase(traces_spanmetrics_calls_total{status_code=\"STATUS_CODE_ERROR\"}[15m]))",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Error rate % by service",
+      "gridPos": {"x": 6, "y": 0, "w": 18, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percent"}},
+      "targets": [{
+        "expr": "sum by (service) (rate(traces_spanmetrics_calls_total{status_code=\"STATUS_CODE_ERROR\"}[5m])) / sum by (service) (rate(traces_spanmetrics_calls_total[5m])) * 100",
+        "legendFormat": "{{service}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Errors by span (rate /s)",
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 10},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"custom": {"stacking": {"mode": "normal"}}}},
+      "targets": [{
+        "expr": "sum by (service, span_name) (rate(traces_spanmetrics_calls_total{status_code=\"STATUS_CODE_ERROR\"}[1m]))",
+        "legendFormat": "{{service}} / {{span_name}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Error logs by service (rate /s)",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 10},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "fieldConfig": {"defaults": {"custom": {"stacking": {"mode": "normal"}}}},
+      "targets": [{
+        "expr": "sum by (service_name) (rate({service_name=~\".+\"} | severity_text=\"ERROR\"[1m]))",
+        "legendFormat": "{{service_name}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 5,
+      "type": "logs",
+      "title": "Latest error logs (click line → View trace)",
+      "gridPos": {"x": 0, "y": 16, "w": 24, "h": 10},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "options": {"showLabels": false, "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
+      "targets": [{
+        "expr": "{service_name=~\".+\"} | severity_text=\"ERROR\"",
+        "refId": "A"
+      }]
+    }
+  ]
+}

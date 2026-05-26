@@ -1,0 +1,110 @@
+{
+  "uid": "otel-demo-apm",
+  "title": "OTel Demo — APM (JVM + transactions)",
+  "tags": ["otel-demo"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {"from": "now-15m", "to": "now"},
+  "panels": [
+    {
+      "id": 100,
+      "type": "table",
+      "title": "Recent traces (click Trace ID → waterfall en Explore)",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+      "datasource": {"type": "tempo", "uid": "tempo"},
+      "targets": [{
+        "refId": "A",
+        "queryType": "traceqlSearch",
+        "filters": [
+          {"id": "service-name", "operator": "=~", "scope": "resource", "tag": "service.name", "value": ".+", "valueType": "string"}
+        ],
+        "limit": 20,
+        "tableType": "traces"
+      }]
+    },
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Request rate by service (req/s)",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "sum by (service) (rate(traces_spanmetrics_calls_total{span_kind=\"SPAN_KIND_SERVER\"}[1m]))",
+        "legendFormat": "{{service}}",
+        "refId": "A"
+      }],
+      "options": {"legend": {"showLegend": true, "placement": "bottom"}}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "p99 latency by service (ms)",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms"}},
+      "targets": [{
+        "expr": "histogram_quantile(0.99, sum by (service, le) (rate(traces_spanmetrics_latency_bucket{span_kind=\"SPAN_KIND_SERVER\"}[5m]))) * 1000",
+        "legendFormat": "{{service}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Error rate % by service",
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
+      "targets": [{
+        "expr": "sum by (service) (rate(traces_spanmetrics_calls_total{status_code=\"STATUS_CODE_ERROR\"}[5m])) / sum by (service) (rate(traces_spanmetrics_calls_total[5m])) * 100",
+        "legendFormat": "{{service}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "JVM heap used by service (MB)",
+      "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "decmbytes"}},
+      "targets": [{
+        "expr": "sum by (service_name) (jvm_memory_used_bytes{area=\"heap\"}) / 1024 / 1024",
+        "legendFormat": "{{service_name}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "JVM threads live by service",
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "sum by (service_name) (jvm_threads_live)",
+        "legendFormat": "{{service_name}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Orders by outcome (business metric)",
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (outcome) (increase(orders_created_total[5m]))",
+          "legendFormat": "created/{{outcome}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (outcome) (increase(orders_processed_total[5m]))",
+          "legendFormat": "processed/{{outcome}}",
+          "refId": "B"
+        }
+      ]
+    }
+  ]
+}

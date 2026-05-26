@@ -47,19 +47,23 @@ spring:
           # arranca su propia traza y se pierde la correlación distribuida.
           enable-observation: true
       bindings:
+        # Input del Function: topic donde nos llegan los pedidos creados.
         orderConsumer-in-0:
           destination: orders.created
           group: order-processor
           content-type: application/json
           consumer:
-            # Activa observation a nivel de binding consumer — extrae el
-            # contexto de tracing del header `traceparent` del mensaje entrante.
-            observation-enabled: true
-        ordersProcessed-out-0:
+            # Un solo intento por mensaje: si la lógica de negocio rechaza el
+            # pedido (BusinessProcessingException) o la BBDD lo rechaza
+            # (DataIntegrityViolationException), no queremos reintentos en
+            # bucle que ensucien la traza de errores. Un fallo = un error
+            # registrado en Kibana APM.
+            max-attempts: 1
+        # Output del Function: topic donde publicamos el evento procesado.
+        # Mismo Function definition, sufijo -out-0.
+        orderConsumer-out-0:
           destination: orders.processed
           content-type: application/json
-          producer:
-            observation-enabled: true
 
 management:
   endpoints:

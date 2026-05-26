@@ -1,0 +1,30 @@
+# Prometheus con OTLP receiver nativo. Activado con la flag
+# `--web.enable-otlp-receiver` al arrancar; el endpoint queda en
+# /api/v1/otlp/v1/metrics.
+#
+# No definimos jobs de scrape — todo entra por push OTLP desde el Collector.
+
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+# Vacío a propósito: el demo no usa scrape, solo push.
+scrape_configs: []
+
+# Aceptar muestras desordenadas. Necesario porque las apps Java emiten
+# Counter cumulative cada cierto intervalo y a veces llegan reordenadas
+# tras un batch del Collector. Sin esto, Prometheus rechaza muestras.
+storage:
+  tsdb:
+    out_of_order_time_window: 1h
+
+# Soporte para temporalidad delta de OTLP (las métricas que emite OTel
+# Java SDK son cumulative pero algunos exporters convierten a delta).
+otlp:
+  promote_resource_attributes:
+    - service.name
+    - service.namespace
+    - service.instance.id
+    - deployment.environment
+    - host.name
+    - container.id

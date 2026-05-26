@@ -22,6 +22,45 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
+  # Métricas a nivel de instancia de PostgreSQL: conexiones activas,
+  # latencia de queries, cache hit ratio, locks, bloat, replication.
+  # Se conecta al servidor con un user que tenga permisos pg_monitor.
+  postgresql:
+    endpoint: postgres:5432
+    transport: tcp
+    username: ${env:POSTGRES_USER}
+    password: ${env:POSTGRES_PASSWORD}
+    databases: [orders]
+    collection_interval: 30s
+    tls:
+      insecure: true
+
+  # Métricas Docker de TODOS los contenedores del demo (CPU, memoria, red,
+  # disk). Sirve para que Kibana Infrastructure inventory los muestre
+  # uno por uno con waffle map / table view. Es como "host metrics" pero
+  # a nivel container.
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    collection_interval: 30s
+    timeout: 10s
+    metrics:
+      container.cpu.usage.percpu:
+        enabled: true
+      container.cpu.utilization:
+        enabled: true
+      container.memory.percent:
+        enabled: true
+      container.network.io.usage.tx_bytes:
+        enabled: true
+      container.network.io.usage.rx_bytes:
+        enabled: true
+
+  # Nota: el EDOT no incluye `kafkametricsreceiver` (sólo `kafka` para
+  # consumir mensajes). Las métricas de cliente Kafka que ya tenemos vienen
+  # de Micrometer dentro de las apps (`kafka.producer.*`, `kafka.consumer.*`)
+  # y son suficientes para el demo. Para métricas de broker en producción,
+  # se usa un JMX exporter aparte.
+
 processors:
   # Agrupa señales para envío eficiente a Elasticsearch.
   batch:
@@ -58,6 +97,128 @@ processors:
   # de APM en Kibana los muestre con su semántica (service maps, errores,
   # log-trace correlation, ...).
   elasticapm:
+
+  # Enriquece las métricas que emite Micrometer (JVM heap, GC, threads, ...)
+  # con los atributos que la pestaña APM Metrics de Kibana espera:
+  #   - metricset.name: app
+  #   - processor.event: metric
+  # Sin esto, las métricas existen en `metrics-*` pero la pestaña Metrics se
+  # queda vacía porque Kibana espera el formato del APM Java agent legacy.
+  transform/apm-metrics:
+    metric_statements:
+      # Las métricas del receiver docker_stats se publican por defecto en
+      # `metrics-dockerstatsreceiver.otel-default-*`, dataset que la UI
+      # Infrastructure de Kibana no reconoce (espera estilo Metricbeat:
+      # `docker.container.*`). Forzamos el dataset al estándar que sí
+      # escanea Kibana para que los contenedores aparezcan en
+      # Observability → Infrastructure → Docker Containers.
+      - context: resource
+        conditions:
+          - attributes["container.runtime"] == "docker"
+        statements:
+          - set(attributes["data_stream.dataset"], "docker.container")
+          - set(attributes["data_stream.type"], "metrics")
+          - set(attributes["data_stream.namespace"], "default")
+          - set(attributes["host.name"], attributes["container.name"]) where attributes["host.name"] == nil
+
+      # Lo mismo con Postgres: las métricas del postgresqlreceiver salen a
+      # `metrics-postgresqlreceiver.otel-default-*`; las redirigimos al
+      # dataset `postgresql.collector` que sigue la convención Elastic.
+      - context: resource
+        conditions:
+          - attributes["service.instance.id"] != nil and IsMatch(attributes["service.instance.id"], "postgres:.*")
+        statements:
+          - set(attributes["data_stream.dataset"], "postgresql.collector")
+          - set(attributes["data_stream.type"], "metrics")
+          - set(attributes["data_stream.namespace"], "default")
+          - set(attributes["host.name"], "postgres") where attributes["host.name"] == nil
+
+      # A nivel de resource: marcamos las métricas como provenientes del
+      # "agente" opentelemetry/java para que Kibana APM las trate como
+      # métricas runtime de Java y muestre el dashboard del agent Java.
+      # Sin esto, la pestaña Metrics dice "Runtime metrics not available
+      # for this Agent / SDK type" en servicios cuya transacción principal
+      # no es HTTP.
+      - context: resource
+        conditions:
+          - attributes["telemetry.sdk.name"] == "io.micrometer"
+        statements:
+          - set(attributes["agent.name"], "opentelemetry/java")
+          - set(attributes["service.framework.name"], "org.springframework.boot")
+          # Identificadores que Kibana APM espera para rellenar las
+          # columnas "JVM instance" y "Host name". En este demo los
+          # derivamos del service.name; en producción saldrán del propio
+          # contenedor/pod (HOSTNAME, kubernetes.pod.name, ...).
+          - set(attributes["service.instance.id"], attributes["service.name"]) where attributes["service.instance.id"] == nil
+          - set(attributes["host.name"], attributes["service.name"]) where attributes["host.name"] == nil
+      - context: datapoint
+        conditions:
+          - resource.attributes["telemetry.sdk.name"] == "io.micrometer"
+        statements:
+          - set(attributes["metricset.name"], "app")
+          - set(attributes["processor.event"], "metric")
+          # Mapeos de atributos Micrometer → convenciones semánticas OTel
+          # que Kibana APM Metrics busca. Para el área, además del rename
+          # de atributo, normalizamos los valores (`nonheap` → `non_heap`)
+          # porque la pestaña Metrics filtra por `non_heap` para el panel
+          # de memoria off-heap.
+          - set(attributes["jvm.memory.type"], "heap") where attributes["area"] == "heap"
+          - set(attributes["jvm.memory.type"], "non_heap") where attributes["area"] == "nonheap"
+          - set(attributes["jvm.memory.pool.name"], attributes["id"]) where attributes["id"] != nil
+          - set(attributes["jvm.thread.state"], attributes["state"]) where attributes["state"] != nil
+      # Renombra las métricas de Micrometer a las convenciones semánticas OTel
+      # que Kibana APM Metrics busca. Micrometer usa su propia naming (heredada
+      # de Spring Actuator) que no encaja directamente con la convención OTel
+      # `jvm.*` que la UI consulta.
+      - context: metric
+        conditions:
+          - name == "jvm.memory.max"
+        statements:
+          - set(name, "jvm.memory.limit")
+      - context: metric
+        conditions:
+          - name == "jvm.threads.live"
+        statements:
+          - set(name, "jvm.thread.count")
+      # Combinamos las dos métricas separadas que emite Micrometer
+      # (jvm.threads.daemon + jvm.threads.live) en jvm.thread.count con la
+      # dimensión jvm.thread.daemon true/false que Kibana espera para que
+      # el panel "JVM Thread Count" renderice.
+      - context: datapoint
+        conditions:
+          - metric.name == "jvm.threads.daemon"
+        statements:
+          - set(attributes["jvm.thread.daemon"], true)
+      - context: datapoint
+        conditions:
+          - metric.name == "jvm.thread.count"
+        statements:
+          - set(attributes["jvm.thread.daemon"], false) where attributes["jvm.thread.daemon"] == nil
+      - context: metric
+        conditions:
+          - name == "jvm.threads.daemon"
+        statements:
+          - set(name, "jvm.thread.count")
+      - context: metric
+        conditions:
+          - name == "jvm.memory.usage.after.gc"
+        statements:
+          - set(name, "jvm.memory.used_after_last_gc")
+      - context: metric
+        conditions:
+          - name == "jvm.classes.loaded"
+        statements:
+          - set(name, "jvm.class.count")
+      - context: metric
+        conditions:
+          - name == "process.cpu.usage"
+        statements:
+          - set(name, "jvm.cpu.recent_utilization")
+      # Kibana APM busca un único `jvm.thread.count` con el atributo
+      # `jvm.thread.daemon` (true/false) y `jvm.thread.state`. Micrometer
+      # emite `jvm.threads.daemon` como métrica separada — la dejamos como
+      # está; el rename a `jvm.thread.count` ya cubre el caso de "threads
+      # totales", aunque la dimensión daemon/non-daemon no encaje 1:1.
 
 connectors:
   # Conector específico de Elastic. Recibe traces y emite métricas
@@ -112,9 +273,11 @@ service:
       exporters: [elasticsearch/otel]
 
     # Métricas crudas (las que emiten las apps directamente).
+    # El transform/apm-metrics añade los atributos que necesita la pestaña
+    # APM Metrics de Kibana para mostrar JVM heap, GC, threads.
     metrics/intake:
-      receivers: [otlp]
-      processors: [memory_limiter, resource, batch]
+      receivers: [otlp, postgresql, docker_stats]
+      processors: [memory_limiter, resource, transform/apm-metrics, batch]
       exporters: [elasticsearch/otel]
 
     # Métricas pre-agregadas que el connector elasticapm genera a partir de

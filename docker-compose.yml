@@ -1,7 +1,7 @@
 services:
 
   kafka:
-    image: confluentinc/cp-kafka:8.0.0
+    image: confluentinc/cp-kafka:8.2.1
     container_name: kafka
     ports:
       - "29092:29092"
@@ -44,7 +44,7 @@ services:
       retries: 10
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.151.0
+    image: otel/opentelemetry-collector-contrib:0.152.0
     container_name: otel-collector
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
@@ -67,7 +67,14 @@ services:
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       SPRING_PROFILES_INCLUDE: otel
       OTEL_SERVICE_NAME: order-api
-      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=local
+      # host.name y service.instance.id se fijan aquí para que cada signal
+      # lleve identidad propia. service.instance.id es además requisito
+      # OTel para distinguir réplicas cuando el servicio se escala.
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=local,host.name=order-api,service.instance.id=order-api-1
+      # service.instance.id y host.name se configuran en application-otel.yml
+      # usando ${HOSTNAME} de Spring, que sí expande env vars del contenedor.
+      # Sin esto, la pestaña APM Metrics de Kibana muestra (null) en las
+      # columnas "JVM instance" y "Host name".
 
   order-processor:
     build: ./order-processor
@@ -86,7 +93,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: orders
       SPRING_PROFILES_INCLUDE: otel
       OTEL_SERVICE_NAME: order-processor
-      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=local
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=local,host.name=order-processor,service.instance.id=order-processor-1
 
 volumes:
   postgres-data:

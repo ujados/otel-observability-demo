@@ -1,0 +1,119 @@
+# Collector OTel para el stack Grafana.
+#
+# Mismos receivers y processors que el config para ELK — las apps no se
+# enteran de qué backend hay detrás. La ÚNICA diferencia con la versión
+# Elastic son los exporters:
+#
+#   - traces  → Tempo  (OTLP gRPC nativo)
+#   - logs    → Loki   (OTLP HTTP nativo, requiere allow_structured_metadata)
+#   - metrics → Prometheus (OTLP HTTP nativo desde 2.55)
+#
+# Ya no hay `elasticapm` processor ni connector — esos son específicos de
+# Elastic APM. Tampoco el mapeo Micrometer→APM-semconv, porque en Grafana
+# no hay que satisfacer la UI APM del lado servidor; las métricas viajan
+# tal cual.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        max_recv_msg_size_mib: 16
+      http:
+        endpoint: 0.0.0.0:4318
+
+  postgresql:
+    endpoint: postgres:5432
+    transport: tcp
+    username: ${env:POSTGRES_USER}
+    password: ${env:POSTGRES_PASSWORD}
+    databases: [orders]
+    collection_interval: 30s
+    tls:
+      insecure: true
+
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    collection_interval: 30s
+    timeout: 10s
+    metrics:
+      container.cpu.usage.percpu:
+        enabled: true
+      container.cpu.utilization:
+        enabled: true
+      container.memory.percent:
+        enabled: true
+      container.network.io.usage.tx_bytes:
+        enabled: true
+      container.network.io.usage.rx_bytes:
+        enabled: true
+
+processors:
+  batch:
+    timeout: 2s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: local
+        action: upsert
+      - key: service.namespace
+        value: evolving-code-demo
+        action: insert
+
+  filter/drop_noisy:
+    logs:
+      exclude:
+        match_type: regexp
+        resource_attributes:
+          - key: logger.name
+            value: "io\\.opentelemetry.*|io\\.grpc.*"
+
+exporters:
+  debug:
+    verbosity: basic
+    sampling_initial: 2
+    sampling_thereafter: 500
+
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+
+  otlphttp/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+    tls:
+      insecure: true
+
+service:
+  telemetry:
+    logs:
+      level: info
+
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlp/tempo]
+
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, filter/drop_noisy, batch]
+      exporters: [otlphttp/loki]
+
+    metrics:
+      receivers: [otlp, postgresql, docker_stats]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlphttp/prometheus]

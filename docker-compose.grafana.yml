@@ -1,0 +1,133 @@
+# Override para arrancar el stack con backends OSS de Grafana en lugar de ELK.
+#
+# Las apps (order-api, order-processor) no cambian. El otel-collector
+# sigue siendo el mismo contenedor, solo cargamos otra config que apunta
+# a Tempo / Loki / Prometheus en lugar de a Elasticsearch.
+#
+# Uso:
+#   docker compose -f docker-compose.yml -f docker-compose.grafana.yml up -d
+#
+# Mutuamente excluyente con docker-compose.elk.yml — no levantar ambos al
+# mismo tiempo (chocan en el puerto OTLP 4317).
+
+services:
+  # Trazas. OTLP nativo en 4317/4318 internamente (no expuestos al host
+  # para no chocar con el Collector). Tempo genera además métricas de
+  # service-graph + span-metrics que push'a a Prometheus, lo que alimenta
+  # el Service Map de Grafana.
+  tempo:
+    image: grafana/tempo:2.10.5
+    container_name: tempo
+    command: ["-config.file=/etc/tempo.yaml"]
+    user: "0:0"
+    volumes:
+      - ./grafana/tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "3200:3200"   # HTTP query API (Grafana datasource)
+    # Tempo 2.10+ usa imagen distroless (sin wget/curl/sh), así que el
+    # healthcheck HTTP que teníamos antes ya no funciona. Sin healthcheck:
+    # Grafana reintenta la conexión al datasource hasta que el puerto
+    # 3200 responde, y depends_on usa service_started más abajo.
+
+  # Logs. Endpoint OTLP en /otlp/v1/logs (puerto 3100). Necesita
+  # allow_structured_metadata=true en loki.yaml para no descartar los
+  # attributes OTel del log entrante.
+  loki:
+    image: grafana/loki:3.7.2
+    container_name: loki
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    user: "0:0"
+    volumes:
+      - ./grafana/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "3100:3100"
+    # Idéntico a Tempo: Loki 3.7+ es distroless, sin healthcheck.
+
+  # Métricas. OTLP receiver activado con la flag, endpoint
+  # /api/v1/otlp/v1/metrics. Necesita también remote_write habilitado
+  # para recibir las métricas que Tempo metrics_generator push'a.
+  prometheus:
+    image: prom/prometheus:v3.11.3
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --web.enable-otlp-receiver
+      - --web.enable-remote-write-receiver
+      - --enable-feature=exemplar-storage
+      - --enable-feature=native-histograms
+      - --storage.tsdb.path=/prometheus
+    user: "0:0"
+    volumes:
+      - ./grafana/mimir/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # UI. Datasources Tempo + Loki + Prometheus provisioned con
+  # correlación cruzada por trace_id (derivedFields en Loki,
+  # tracesToLogsV2 en Tempo, exemplars en Prometheus).
+  grafana:
+    image: grafana/grafana:13.0.1-security-01
+    container_name: grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_FEATURE_TOGGLES_ENABLE: traceqlEditor,traceToProfiles,traceqlSearch
+      # Plugin Drilldown Traces — añade el atajo "Traces" en el sidebar
+      # bajo Explore, equivalente a Drilldown Logs y Drilldown Metrics.
+      GF_INSTALL_PLUGINS: grafana-exploretraces-app
+    volumes:
+      - ./grafana/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started
+      prometheus:
+        condition: service_healthy
+
+  # Override del Collector del compose base: cambiamos solo el config
+  # montado y el comando. El resto (puertos 4317/4318, socket Docker)
+  # se hereda igual.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.152.0
+    container_name: otel-collector
+    # Necesario para que el receiver docker_stats pueda leer
+    # /var/run/docker.sock. Sin esto, el Collector OSS 0.152+ (que corre
+    # como user no-root por defecto) falla al arrancar con "permission
+    # denied" en el socket.
+    user: "0:0"
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders
+    volumes:
+      - ./grafana/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started
+      prometheus:
+        condition: service_healthy
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+
+volumes:
+  tempo-data:
+  loki-data:
+  prometheus-data:
+  grafana-data:

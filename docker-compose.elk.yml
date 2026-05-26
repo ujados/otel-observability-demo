@@ -12,7 +12,7 @@
 services:
 
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION:-9.3.4}
+    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION:-9.4.1}
     container_name: elasticsearch
     environment:
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-changeme-elastic}
@@ -42,7 +42,7 @@ services:
   # Servicio "one-shot" que crea el usuario admin del demo.
   # Se ejecuta después de que Elasticsearch esté healthy y termina.
   es-setup:
-    image: curlimages/curl:8.10.1
+    image: curlimages/curl:8.20.0
     container_name: es-setup
     depends_on:
       elasticsearch:
@@ -56,7 +56,7 @@ services:
     entrypoint: ["/bin/sh", "/setup-security.sh"]
 
   kibana:
-    image: docker.elastic.co/kibana/kibana:${STACK_VERSION:-9.3.4}
+    image: docker.elastic.co/kibana/kibana:${STACK_VERSION:-9.4.1}
     container_name: kibana
     depends_on:
       es-setup:
@@ -76,9 +76,9 @@ services:
       retries: 30
       start_period: 60s
 
-  # Servicio one-shot que crea las data views en Kibana.
+  # Servicio one-shot que crea las data views y el dashboard en Kibana.
   kibana-setup:
-    image: curlimages/curl:8.10.1
+    image: curlimages/curl:8.20.0
     container_name: kibana-setup
     depends_on:
       kibana:
@@ -89,6 +89,8 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-password}
     volumes:
       - ./elk/kibana/setup.sh:/setup.sh:ro
+      - ./elk/kibana/dashboards.ndjson:/dashboards.ndjson:ro
+      - ./elk/kibana/errors-dashboard.ndjson:/errors-dashboard.ndjson:ro
     entrypoint: ["/bin/sh", "/setup.sh"]
 
   # Sustituye al Collector vanilla del Post 1 por el EDOT Collector,
@@ -101,7 +103,7 @@ services:
   # entre ambos es la variable de entorno ELASTIC_AGENT_OTEL=true (no
   # `command: ["otel", ...]`, que no funciona desde fuera del binario).
   otel-collector:
-    image: docker.elastic.co/elastic-agent/elastic-agent:${STACK_VERSION:-9.3.4}
+    image: docker.elastic.co/elastic-agent/elastic-agent:${STACK_VERSION:-9.4.1}
     container_name: otel-collector
     user: "0:0"
     command: ["--config", "/etc/otel-collector-config.yaml"]
@@ -117,8 +119,15 @@ services:
       # traces-*, logs-*, metrics-*).
       OTEL_COLLECTOR_USERNAME: admin
       OTEL_COLLECTOR_PASSWORD: ${ADMIN_PASSWORD:-password}
+      # Credenciales para que el receiver postgresql se conecte y extraiga
+      # métricas del servidor (conexiones, queries, cache, locks).
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders
     volumes:
       - ./elk/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+      # docker_stats receiver: lee CPU/memoria/red de todos los containers
+      # para que aparezcan en Kibana Infrastructure inventory.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     ports:
       - "4317:4317"
       - "4318:4318"
